@@ -1,0 +1,195 @@
+# The mechanics Q&A benchmark: questions a person actually asks about DAST-1, each
+# tied to the tool call that answers it and the number that answer has to contain.
+#
+# No LLM runs here. `pytest tests/bench` and `python -m tests.bench.run` both drive
+# the MCP tools directly, so a regression in the physics or in a tool's JSON shape
+# fails in CI rather than in a chat. See README.md for the manual half.
+#
+# `{dast1}` is the pinned fixture directory. Tolerances are absolute; a question
+# with no `tol` is compared exactly, which is right for a verdict and wrong for
+# a torque.
+
+- id: reach
+  question: How far can DAST-1 reach?
+  tool: inspect_robot
+  arguments: { config: "{dast1}/mechlint.yaml" }
+  expect:
+    - { path: "reach_m", value: 0.714, tol: 0.001 }
+
+- id: units
+  question: What unit is this model drawn in?
+  note: The whole torque budget is wrong by a factor of a thousand if this is missed.
+  tool: inspect_robot
+  arguments: { config: "{dast1}/mechlint.yaml" }
+  expect:
+    - { path: "model_scale", value: 0.1, tol: 1.0e-12 }
+
+- id: inertia_trust
+  question: Can I trust the inertia numbers already in the URDF?
+  note: >-
+    Mostly. They are mechlint's own, so no placeholder check fires; what is left is
+    U001 (decimetres) and M001 on four open meshes, whose masses are convex-hull upper
+    bounds. Five warnings, nothing failing.
+  tool: check_urdf
+  arguments: { config: "{dast1}/mechlint.yaml" }
+  expect:
+    - { path: "ok", value: true }
+    - { path: "len findings", value: 5 }
+    - { path: "findings[check=M001].severity", value: warn }
+
+- id: effort_limits
+  question: Do the effort limits in the URDF match the servos that are actually fitted?
+  note: >-
+    Yes. The URDF says 110.4 for joint_2, which reads as nonsense until it is multiplied
+    by the 0.1 model scale: 11.04 N*m, the DS51150's measured stall torque at 12 V. U007
+    is silent for all six joints.
+  tool: inspect_robot
+  arguments: { config: "{dast1}/mechlint.yaml" }
+  expect:
+    - { path: "joints[name=joint_2].effort_Nm", value: 11.04, tol: 1.0e-09 }
+    - { path: "joints[name=joint_4].effort_Nm", value: 1.1, tol: 1.0e-09 }
+
+- id: arm_mass
+  question: How much mass do the joints actually have to hold up?
+  note: Not the total. The base and the tripod-mounted Kinect are held up by the table.
+  tool: compute_inertia
+  arguments: { config: "{dast1}/mechlint.yaml" }
+  expect:
+    - { path: "carried_mass_kg", value: 0.932, tol: 0.002 }
+
+- id: servo_masses
+  question: Are the servos counted in the link masses, and where did their weight come from?
+  tool: compute_inertia
+  arguments: { config: "{dast1}/mechlint.yaml" }
+  expect:
+    - { path: "links[link=link_1].components[label=ds51150_12v].mass_kg", value: 0.175, tol: 1.0e-09 }
+    - { path: "links[link=link_1].components[label=ds51150_12v].ok", value: true }
+
+- id: mg996r_at_joint_2
+  question: Does an MG996R suffice at joint_2 with a 100 g payload?
+  note: >-
+    The milestone's own done-when question, now a what-if: the fixture has a DS51150
+    there. 1.94 N*m worst case against the 1.1 N*m measured at 6 V, and a safety
+    factor of 2 on top: a margin of 0.28. The servo masses stay as configured.
+  tool: torque_budget
+  arguments:
+    config: "{dast1}/mechlint.yaml"
+    payload_g: [100.0]
+    joint_actuators: { joint_2: mg996r }
+    voltage: { joint_2: 6.0 }
+  expect:
+    - { path: "joints[joint=joint_2].cases[payload_kg=0.1].max_torque_Nm", value: 1.942, tol: 0.002 }
+    - { path: "joints[joint=joint_2].cases[payload_kg=0.1].available_Nm", value: 1.1, tol: 1.0e-09 }
+    - { path: "joints[joint=joint_2].torque_basis", value: "measured torque at 6 V" }
+    - { path: "joints[joint=joint_2].cases[payload_kg=0.1].margin", value: 0.283, tol: 0.002 }
+    - { path: "joints[joint=joint_2].cases[payload_kg=0.1].ok", value: false }
+    - { path: "joints[joint=joint_2].confidence", value: low }
+    - { path: "overrides.joint_actuators.joint_2", value: mg996r }
+
+- id: empty_arm
+  question: Forget the payload — how much does the shoulder spend holding the arm itself up?
+  note: The zero-payload case is in every report whether or not anyone asked for it.
+  tool: torque_budget
+  arguments: { config: "{dast1}/mechlint.yaml", payload_g: [100.0] }
+  expect:
+    - { path: "payloads_g[0]", value: 0.0, tol: 1.0e-12 }
+    - { path: "joints[joint=joint_2].cases[payload_kg=0.0].max_torque_Nm", value: 1.419, tol: 0.002 }
+    - { path: "joints[joint=joint_2].cases[payload_kg=0.0].ok", value: true }
+
+- id: unbounded_margin
+  question: Why is there no margin for joint_1?
+  note: >-
+    Its axis is vertical, so gravity applies no torque about it at any pose. A null
+    margin with ok=true is unbounded, not zero, and the two must not read alike.
+  tool: torque_budget
+  arguments: { config: "{dast1}/mechlint.yaml", payload_g: [100.0] }
+  expect:
+    - { path: "joints[joint=joint_1].cases[payload_kg=0.1].max_torque_Nm", value: 0.0, tol: 1.0e-12 }
+    - { path: "joints[joint=joint_1].cases[payload_kg=0.1].margin", value: null }
+    - { path: "joints[joint=joint_1].cases[payload_kg=0.1].ok", value: true }
+
+- id: all_judged
+  question: Did you judge every joint?
+  note: An empty list, said out loud. A joint with no servo assigned would be named here.
+  tool: torque_budget
+  arguments: { config: "{dast1}/mechlint.yaml", payload_g: [100.0] }
+  expect:
+    - { path: "unjudged", value: [] }
+    - { path: "joints[joint=joint_6].cases[payload_kg=0.1].ok", value: true }
+
+- id: what_would_fit
+  question: Could joint_2 drop the 12 V rail and run on a 6 V servo at 200 g?
+  note: >-
+    It needs 4.94 N*m at a safety factor of 2 (2.47 N*m worst case), and nothing in the
+    database reaches that at 6 V. An empty result is the answer: the 12 V rail stays.
+  tool: list_actuators
+  arguments: { min_torque_Nm: 4.937, voltage: 6.0 }
+  expect:
+    - { path: "count", value: 0 }
+
+- id: what_fits_at_all
+  question: What reaches 1 N*m at 6 V, and how much does each deliver there?
+  note: >-
+    Checked by key, not position, so a new entry cannot break it. The ranking itself
+    and the out-of-range exclusions are unit-tested in tests/unit/test_actuators.py.
+  tool: list_actuators
+  arguments: { min_torque_Nm: 1.0, voltage: 6.0 }
+  expect:
+    - { path: "actuators[key=ds3240].torque_at_voltage.torque_Nm", value: 2.36, tol: 1.0e-09 }
+    - { path: "actuators[key=ds3240].torque_at_voltage.basis", value: "measured torque at 6 V" }
+    - { path: "actuators[key=ds3225].torque_at_voltage.torque_Nm", value: 2.059, tol: 1.0e-09 }
+    - { path: "actuators[key=xc330_m288].torque_at_voltage.torque_Nm", value: 1.10, tol: 1.0e-09 }
+
+- id: datasheet_provenance
+  question: Where does the MG996R stall torque figure come from?
+  note: Every margin is worth exactly what its datasheet is worth, so this is quotable.
+  tool: list_actuators
+  arguments: { actuator: mg996r }
+  expect:
+    - { path: "actuator.confidence", value: low }
+    - { path: "actuator.source_url", value: "https://servodatabase.com/servo/towerpro/mg996r" }
+    - { path: "actuator.source_date", value: "2026-09-09" }
+
+- id: ceiling_mount
+  question: Would hanging it from the ceiling help joint_2?
+  note: >-
+    No. Gravity flips, the worst-case magnitude does not. Worth a benchmark entry
+    because it is the kind of thing a model will happily guess at.
+  tool: torque_budget
+  arguments: { config: "{dast1}/mechlint.yaml", payload_g: [100.0], mount: ceiling }
+  expect:
+    - { path: "joints[joint=joint_2].cases[payload_kg=0.1].max_torque_Nm", value: 1.942, tol: 0.002 }
+    - { path: "overrides.mount", value: ceiling }
+
+- id: lighter_wrist
+  question: If link_4 printed at 30 g instead of 52 g, could the wrist carry 300 g?
+  note: >-
+    No. joint_4 drops from 0.741 to 0.733 N*m: the two MG996Rs on link_4 and the
+    payload are the load, not the printed shell. 0.733 at a safety factor of 2 is
+    still more than the 1.1 N*m the servo gives.
+  tool: torque_budget
+  arguments:
+    config: "{dast1}/mechlint.yaml"
+    payload_g: [300.0]
+    link_mass_g: { link_4: 30.0 }
+  expect:
+    - { path: "joints[joint=joint_4].cases[payload_kg=0.3].max_torque_Nm", value: 0.733, tol: 0.002 }
+    - { path: "joints[joint=joint_4].cases[payload_kg=0.3].ok", value: false }
+    - { path: "overrides.link_mass_g.link_4", value: 30.0, tol: 1.0e-09 }
+
+- id: lower_voltage
+  question: I only have a 4.8 V supply for the wrist. What does that cost me?
+  note: >-
+    4.8 V is below the MG996R's measured 6 V, so the lower datasheet figure is used
+    rather than the measurement: 1.1 N*m becomes 0.922. At 100 g joint_4 still holds,
+    at a margin of 1.70 instead of 2.03.
+  tool: torque_budget
+  arguments:
+    config: "{dast1}/mechlint.yaml"
+    payload_g: [100.0]
+    voltage: { joint_4: 4.8, joint_5: 4.8, joint_6: 4.8 }
+  expect:
+    - { path: "joints[joint=joint_4].cases[payload_kg=0.1].available_Nm", value: 0.922, tol: 1.0e-09 }
+    - { path: "joints[joint=joint_4].torque_basis", value: stall torque at 4.8 V }
+    - { path: "joints[joint=joint_4].cases[payload_kg=0.1].margin", value: 1.697, tol: 0.002 }
+    - { path: "overrides.voltage_V.joint_4", value: 4.8, tol: 1.0e-09 }
