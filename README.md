@@ -4,10 +4,9 @@
 checks them against actuator and printing limits, and exposes all of it to an LLM, so the model
 answers *"does this servo have enough torque?"* with numbers from a tool, not a guess.**
 
-> **Status: pre-alpha, M3.** `inertia`, `urdf-check`, `torque`, `actuators` and `check` work,
-> over the CLI and over MCP, with per-call what-if overrides and a runnable Q&A benchmark.
-> `drift` and `render` are stubs that tell you which milestone they land in. Nothing here is on
-> PyPI yet.
+> **Status: pre-alpha, M4.** Every command works — `inspect`, `inertia`, `urdf-check`, `torque`,
+> `actuators`, `drift`, `render` and `check` — over the CLI and over MCP, with per-call what-if
+> overrides and a runnable Q&A benchmark. Nothing here is on PyPI yet.
 
 The unit of work is **the joint, not the part**. Every existing CAD-agent tool works on one
 part; robot questions need the whole kinematic chain — what is downstream of this joint, how
@@ -62,10 +61,10 @@ a tool result.
 | Run everything and fail CI if anything fails. | `mechlint check` | **works** |
 | Does servo X hold joint N at the worst pose, with payload P, at voltage V? | `mechlint torque` | **works** |
 | Which servos in the database would? | `mechlint actuators` | **works** |
-| Does the URDF still match the CAD after I changed a part? | `mechlint drift` | M4 |
-| Show me the arm at the worst-case pose. | `mechlint render` | M4 |
+| Does the URDF still match the CAD after I changed a part? | `mechlint drift` | **works** (`[step]` extra for hole axes) |
+| Show me the arm at the worst-case pose. | `mechlint render` | **works** (`[render]` extra) |
 
-Exit codes: `0` all checks passed, `1` a check failed, `2` usage error or unimplemented command.
+Exit codes: `0` all checks passed, `1` a check failed, `2` usage error or unreadable input.
 Every command takes `--format table|json|markdown`, and any of them can be pointed at a robot
 three ways: a `mechlint.yaml`, a URDF or xacro path, or both with the arguments winning.
 
@@ -80,6 +79,10 @@ mechlint torque -V joint_2=12 -V joint_3=12        # only those joints on a 12 V
 mechlint torque --link-mass link_2=80 --mount ceiling  # so is this
 mechlint torque --payload-at link_5 --actuator-db my_servos.yaml
 mechlint actuators --min-torque 2.0 --max-mass 100 # what would fit instead
+mechlint drift                           # URDF joint axes against the STEP bores; stale masses
+mechlint drift -f json > mechlint-drift.json       # accept today's geometry as the baseline
+mechlint render -o worst.png             # the arm at the pose torque finds hardest
+mechlint render --pose zero -j joint_2=1.2         # or any pose you name
 ```
 
 The facts that are in neither the CAD nor the URDF live in `mechlint.yaml`, next to the
@@ -127,11 +130,38 @@ all **arguments, not file edits**: a what-if never touches `mechlint.yaml`, and 
 a `what-if:` banner listing exactly what was changed, so a hypothetical is never mistaken for the
 committed project.
 
-`inertia --write` — and its MCP twin `write_inertials` — is the only thing mechlint ever
-writes. It refuses to overwrite a file it did not generate, and refuses any run that used a
-what-if override, because a hypothetical has no business in a robot description. What it
-produces is one `xacro:macro` per link, so you include the file and swap in the links you
-accept, one at a time, and see each in the diff.
+mechlint writes two things, both generated and both on request. `inertia --write` — and its MCP
+twin `write_inertials` — writes an `inertials.xacro`. It refuses to overwrite a file it did not
+generate, and refuses any run that used a what-if override, because a hypothetical has no
+business in a robot description. What it produces is one `xacro:macro` per link, so you include
+the file and swap in the links you accept, one at a time, and see each in the diff. `render`
+writes a PNG, and overwrites only an earlier mechlint render.
+
+## Drift: does the URDF still match the CAD?
+
+A STEP-to-URDF converter runs once; the robot keeps changing. `mechlint drift` re-asks on every
+run. Export a STEP next to each STL (`link_1.stl` → `link_1.step`, or name it under `parts:` in
+`mechlint.yaml`), and for every revolute joint, at both of the parts it connects, drift finds the
+STEP's bore parallel to the joint axis and measures how far apart the two are:
+
+```
+joint axes against the CAD bores
+  joint    end     part        bore                 offset
+  joint_2  child   link_1.stp  r 2.5, 4, 8.5       0.00 mm
+  joint_3  parent  link_1.stp  r 2 … 7.85 (5)    1.50 mm !
+  ...
+  D001  fail  joint_3 in link_1.stp  axis is 1.50 mm from the bore (r 2, 4, 5.55, 5.75,
+              7.85 mm) -- the CAD puts it at <origin xyz="0.015 -0.084 1.37"> in link_1,
+              the URDF at "0 -0.084 1.37"
+```
+
+Bores come from the STEP's cylindrical faces, so any CAD's export works. Joint-to-joint spacing
+against hole-to-hole is reported alongside — on DAST-1 it reads 137.000 against 137.008 mm,
+which is why the offset, not the spacing, is what gets judged. Drift also compares every
+`<mass>` with what `inertia` computes today (`D005`, a stale `inertials.xacro`), and every
+geometry file's hash with a committed baseline — an earlier `drift --format json` — (`D006`).
+A part authored in build123d can name its axes by joint in a `link_1.features.json` sidecar,
+and then nothing is searched for. `mechlint check` runs drift too.
 
 ## The actuator database
 
@@ -173,9 +203,9 @@ uv tool install "mechlint[mcp]"    # provides mechlint-mcp
 }
 ```
 
-Six tools. `inspect_robot`, `check_urdf`, `compute_inertia`, `torque_budget` and
-`list_actuators` are annotated read-only; `write_inertials` is the only one that writes, and the
-only file it writes is a generated `inertials.xacro` — never your URDF. Each takes the same
+Eight tools. `inspect_robot`, `check_urdf`, `check_drift`, `compute_inertia`, `torque_budget`
+and `list_actuators` are annotated read-only. Two write, each only a file mechlint generates and
+never your URDF: `write_inertials` an `inertials.xacro`, `render_pose` a PNG for you to open. Each takes the same
 `config` / `description` / `model_scale` arguments the CLI does, plus the same per-call
 overrides, and every result carries an `overrides` block echoing what it was given. [`docs/llms.md`](docs/llms.md) is the policy the host model should
 follow.
@@ -195,9 +225,9 @@ mechlint deliberately does **not** do these, and will point you at the tool that
 - **Generic printability** (walls, overhangs, manifold) — [build123d-mcp](https://github.com/pzfreo/build123d-mcp) does it. It owns the *part*; mechlint owns the *mechanism*. The interop contract is a STEP or STL file on disk.
 - **FEA / stress analysis** — out of scope.
 - **Motion planning, gripper force, BOM/cost, GUI.**
-- **Editing CAD.** mechlint never writes geometry. The one file it generates is an
-  `inertials.xacro` that your description includes — your URDF, meshes and config are never
-  touched in place.
+- **Editing CAD.** mechlint never writes geometry. The files it generates are an
+  `inertials.xacro` that your description includes and the PNGs `render` draws — your URDF,
+  meshes and config are never touched in place.
 
 ## Landscape
 
@@ -223,14 +253,15 @@ exactly what ROS uses — URDF or xacro, `package://` URIs, mesh `scale`, joint 
 ## Development
 
 ```bash
-uv sync --extra mcp  # create the venv and install everything, including dev tools
+uv sync --extra mcp --extra step --extra render  # the venv, every extra the suite tests
 uv run pytest        # the suite, benchmark included
 uv run ruff check .  # lint
 uv run ruff format . # format
 uv run mechlint --help
 ```
 
-Without `--extra mcp` the suite still passes; the MCP tests and the benchmark skip themselves.
+Without an extra the suite still passes: the MCP tests and the benchmark skip without `mcp`, the
+STEP and drift tests without `step`, the render tests without `render`.
 
 There is no CI workflow yet; run the three commands above before pushing.
 

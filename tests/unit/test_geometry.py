@@ -143,9 +143,9 @@ def test_resolve_scale_accepts_names_and_numbers() -> None:
 
 
 def test_a_step_file_is_refused_with_a_hint_not_mis_parsed(tmp_path) -> None:
-    """STEP needs the OCCT kernel and lands in M4; until then say so precisely."""
+    """Mass comes from the mesh the URDF references; the STEP is drift's. Say so."""
     path = tmp_path / "part.STEP"
     path.write_text("ISO-10303-21;\n")
 
-    with pytest.raises(NotImplementedError, match="M4"):
+    with pytest.raises(NotImplementedError, match="mechlint drift"):
         load_mesh(path)

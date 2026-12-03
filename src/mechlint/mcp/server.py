@@ -1,11 +1,13 @@
 """mechlint's tools over MCP: the same functions the CLI calls, as JSON.
 
-Six tools, in the order ``docs/llms.md`` tells a host to call them:
+Eight tools, in the order ``docs/llms.md`` tells a host to call them:
 ``inspect_robot`` to see the chain, ``check_urdf`` to find out whether its
-numbers can be trusted, ``compute_inertia`` to get real ones, ``torque_budget``
-to find out whether the motors hold, and ``list_actuators`` to find one that
-would. Five of the six are read-only and say so; ``write_inertials`` is the only
-one that touches a file, and the only file it touches is one mechlint generated.
+numbers can be trusted, ``check_drift`` to find out whether it still matches the
+CAD, ``compute_inertia`` to get real numbers, ``torque_budget`` to find out
+whether the motors hold, and ``list_actuators`` to find one that would. Those six
+are read-only and say so. Two write, and each writes only a file mechlint
+generated: ``write_inertials`` an includable xacro, ``render_pose`` a PNG for the
+human to look at.
 
 Every what-if -- a heavier payload, another servo, a different supply, a link
 that came out lighter than the model says -- is an argument, never a file edit,
@@ -28,12 +30,15 @@ from mechlint.core import units
 from mechlint.core.actuators import load_database
 from mechlint.core.checks import check_urdf as run_check_urdf
 from mechlint.core.config import MechlintConfig
+from mechlint.core.drift import drift as run_drift
 from mechlint.core.inertia import DEFAULT_FILENAME
 from mechlint.core.inertia import compute_inertia as run_compute_inertia
 from mechlint.core.inertia import write_inertials as run_write_inertials
 from mechlint.core.torque import DEFAULT_SAMPLES
 from mechlint.core.torque import torque_budget as run_torque_budget
 from mechlint.core.urdf import DescriptionError, PackageResolver, RobotModel
+from mechlint.render import DEFAULT_FILENAME as RENDER_FILENAME
+from mechlint.render import render_pose as run_render_pose
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -84,9 +89,20 @@ goes through a 1:2 belt" -- is a fact about their robot, and belongs in mechlint
 (actuators.joints takes {actuator, voltage, transmission: {ratio, efficiency}}): offer to
 write it there.
 
-write_inertials is the only tool that writes. It writes one generated file that the
-description includes, never the description itself, and refuses a report computed
-with overrides. Ask before calling it.
+check_drift answers "does the URDF still match the CAD?": D001 is a joint axis that
+misses the bore the STEP file puts it in, and its message gives the <origin xyz> that
+would agree; D005 is a <mass> that is not what the geometry gives today (a stale
+inertials.xacro); D006 is geometry changed since the committed baseline. Quote the
+offset and the part file. An axis with found=false was not judged -- say so, do not
+call it a pass.
+
+render_pose draws the arm at a pose -- by default the worst case torque_budget finds --
+as a PNG for the user to open. It is for them, not for you: never read a number off
+it, and pass on its `overlay` list, which says what in the picture is not geometry.
+
+Two tools write, each only a file mechlint generated, never the description:
+write_inertials (an includable xacro; it refuses a report computed with overrides)
+and render_pose (a PNG). Ask before calling write_inertials.
 """.strip()
 
 server: MCPServer = MCPServer(
@@ -239,6 +255,52 @@ def check_urdf(
         project, model = _load(config, description, model_scale, package_paths, xacro_args)
         database = _database(project, actuator_db)
         return run_check_urdf(model, project, actuators=database).model_dump(mode="json")
+
+    return _soft(run)
+
+
+@server.tool(annotations=READ_ONLY)
+def check_drift(
+    config: Config = None,
+    description: Description = None,
+    baseline: Annotated[
+        str | None,
+        Field(
+            description="An earlier `mechlint drift --format json`, to report geometry changed "
+            "since (D006). Overrides drift.baseline in the config."
+        ),
+    ] = None,
+    tolerance_mm: Annotated[
+        float | None,
+        Field(description="How far a joint axis may sit from its bore (D001), real mm."),
+    ] = None,
+    actuator_db: ActuatorDb = None,
+    model_scale: ModelScale = None,
+    package_paths: PackagePaths = None,
+    xacro_args: XacroArgs = None,
+) -> dict[str, Any]:
+    """Does the URDF still describe the CAD? Joint axes against STEP bores, masses, changed files.
+
+    For every revolute joint, in both parts it connects, the STEP file beside the
+    mesh (link_1.stl -> link_1.step) is searched for a bore parallel to the joint
+    axis; ``offset_mm`` is how far apart the two are, and D001 fails past
+    ``tolerance_mm``. On the parent side, ``cad_xyz`` is the joint <origin xyz> that
+    would agree with the CAD. ``spacings`` compares joint-to-joint distance with
+    hole-to-hole. ``masses`` compares each <mass> with what compute_inertia gives
+    today (D005, a stale inertial). ``changes`` lists geometry whose bytes differ
+    from the baseline (D006). Axes with ``found: false`` were not judged.
+    """
+
+    def run() -> dict[str, Any]:
+        project, model = _load(config, description, model_scale, package_paths, xacro_args)
+        report = run_drift(
+            model,
+            project,
+            actuators=_database(project, actuator_db),
+            tolerance_mm=tolerance_mm,
+            baseline=baseline,
+        )
+        return report.model_dump(mode="json")
 
     return _soft(run)
 
@@ -405,10 +467,10 @@ def list_actuators(
     return _soft(run)
 
 
-#: The one tool that is not read-only. It is not destructive either: it writes a
-#: single generated file and refuses to overwrite anything it did not write, so a
-#: host can present it as an ordinary write rather than a warning. Idempotent
-#: because the same model produces the same file, byte for byte.
+#: The tools that are not read-only. Not destructive either: each writes a single
+#: generated file and refuses to overwrite anything it did not write, so a host can
+#: present it as an ordinary write rather than a warning. Idempotent because the same
+#: model produces the same file.
 WRITES = ToolAnnotations(
     read_only_hint=False,
     destructive_hint=False,
@@ -453,6 +515,67 @@ def write_inertials(
         report = run_compute_inertia(model, project, actuators=_database(project, actuator_db))
         target = Path(output_path) if output_path else model.path.parent / DEFAULT_FILENAME
         result = run_write_inertials(report, target, force=force)
+        return result.model_dump(mode="json")
+
+    return _soft(run)
+
+
+@server.tool(annotations=WRITES)
+def render_pose(
+    config: Config = None,
+    description: Description = None,
+    pose: Annotated[
+        str,
+        Field(
+            description="'worst' (default): the pose torque_budget finds hardest for its "
+            "least-margin joint. 'zero': every joint at zero."
+        ),
+    ] = "worst",
+    joints: Annotated[
+        dict[str, float] | None,
+        Field(description="{joint: rad or m}, set on top of `pose` for this picture."),
+    ] = None,
+    payload_g: Annotated[
+        list[float] | None,
+        Field(description="Payloads the worst case is searched at. Default: the config's."),
+    ] = None,
+    output_path: Annotated[
+        str | None,
+        Field(
+            description=f"PNG to write. A directory gets {RENDER_FILENAME} inside it. "
+            "Default: beside the description."
+        ),
+    ] = None,
+    force: Annotated[
+        bool,
+        Field(description="Overwrite a file mechlint did not render. Ask the user first."),
+    ] = False,
+    actuator_db: ActuatorDb = None,
+    model_scale: ModelScale = None,
+    package_paths: PackagePaths = None,
+    xacro_args: XacroArgs = None,
+) -> dict[str, Any]:
+    """Draw the arm at a pose -- iso plus three orthographic views -- as a PNG for the user.
+
+    The picture is for the human: tell them the path. Never read a number off it;
+    every number is in torque_budget's result already. ``overlay`` lists what is
+    drawn that is not geometry (joint axes, frames, labels, the payload mark) --
+    pass it on. Writes one PNG and overwrites only an earlier mechlint render.
+    """
+
+    def run() -> dict[str, Any]:
+        project, model = _load(config, description, model_scale, package_paths, xacro_args)
+        target = Path(output_path) if output_path else model.path.parent / RENDER_FILENAME
+        result = run_render_pose(
+            model,
+            project,
+            output=target,
+            pose=pose,  # type: ignore[arg-type]
+            joints=joints,
+            actuators=_database(project, actuator_db),
+            payloads_g=payload_g,
+            force=force,
+        )
         return result.model_dump(mode="json")
 
     return _soft(run)

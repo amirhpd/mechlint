@@ -49,7 +49,7 @@ dast_1 does not commit STEP. These were exported from the author's CATIA V5 mode
 and 2026-11-27. Each `.stp` is the same part, in the same frame, as the `.stl` of the same name:
 the CATIA STL export of each part matched the committed `.stl` in volume, bounds and face
 count, so the committed binary STLs were kept as the verbatim copies. `base_1.stp` was saved
-from CATIA as `base_5.stp` and renamed. They exist for `drift` (M4), which reads hole axes from
+from CATIA as `base_5.stp` and renamed. They exist for `drift`, which reads hole axes from
 their cylindrical faces.
 
 ## Why this robot is a good fixture
@@ -76,7 +76,11 @@ It is wrong, or unusual, in useful ways — every one of these is something mech
 - **base_link's inertial is stale.** `inertials.xacro` was generated on 2026-11-19, before
   `base_1.stl` was re-exported (2026-11-27): the URDF says 291.9 g, the current mesh gives
   588.3 g. No joint carries `base_link`, so no torque moves, but it is exactly the mass
-  mismatch `drift` (M4) has to report.
+  mismatch `drift` reports. → **D005** (warn)
+- **One bore is off its axis.** In `link_1.stp` the joint_3 bore is at x = +1.5 mm; the URDF
+  puts joint_3 at x = 0. The other eleven joint ends sit exactly on their bores, and the
+  joint_2-to-joint_3 spacing barely moves (137.000 against 137.008 mm) — only the axis offset
+  shows it. → **D001** (fail), so `mechlint check` exits 1 on this fixture
 - **Nothing is weighed.** Every printed mass is estimated from PLA at 30 % infill. The old 210 g
   base weight belonged to the 5-DOF base and was dropped.
 

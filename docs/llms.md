@@ -3,16 +3,17 @@
 *This file exists because a model with a calculator available will still guess if nothing tells
 it not to: these are the house rules for a host that has mechlint's MCP tools.*
 
-Six tools: `inspect_robot`, `check_urdf`, `compute_inertia`, `torque_budget` and
-`list_actuators` are read-only; `write_inertials` is the only one that writes. `drift` and
-`render` arrive in M4. The policy was written before the tools on purpose: tool wording shapes
+Eight tools: `inspect_robot`, `check_urdf`, `check_drift`, `compute_inertia`, `torque_budget`
+and `list_actuators` are read-only; `write_inertials` and `render_pose` write, each only a file
+mechlint generates. The policy was written before the tools on purpose: tool wording shapes
 model behaviour as much as the code behind it does.
 
 1. **Every number you report comes from a tool result.** Not from a render, not from memory, not
    from arithmetic you did yourself. Renders are for the human to look at.
 2. **Call in order:** `inspect_robot` (links, joints, scale) → `check_urdf` → `compute_inertia` →
    `torque_budget`. Torque computed from placeholder masses is fiction, and `U005` tells you the
-   masses are placeholders.
+   masses are placeholders. After a part changes, `check_drift` says whether the URDF still
+   agrees with it.
 3. **What-if questions use per-call overrides, never file edits.** `payload_g`, `voltage`,
    `joint_actuators`, `actuator_db`, `mount`, `payload_at` and `link_mass_g` each override
    `mechlint.yaml` for one call. `voltage` is one number for every joint, or `{joint: volts}` for
@@ -46,12 +47,22 @@ model behaviour as much as the code behind it does.
    top-level `voltage_V` is null when joints are on different rails; read each joint's
    `supply_V` then. `U008` means an actuator is on a supply it is not rated for: say so even when
    the margin looks fine, because the figure behind that margin is one the part does not reach.
-10. **Say no to what mechlint does not do:** modelling parts (build123d-mcp, or their CAD),
+10. **Drift is measured, not eyeballed.** `check_drift` reports each joint axis's `offset_mm`
+    from the bore the STEP puts it in, and on the parent side `cad_xyz` is the `<origin xyz>`
+    that would agree — quote it with the part file (`D001`, "joint_3 in link_1.stp"). An axis
+    with `found: false` was **not judged**: say so, never call it a pass. `D005` is a `<mass>`
+    that is not what the geometry gives today; when the computed figure is a convex hull (`M001`)
+    say that it is an upper bound.
+11. **A render is for the human.** `render_pose` writes a PNG and returns its path: give the user
+    the path, pass on its `overlay` list (what is drawn that is not geometry), and never read a
+    number, a distance or a clearance off the picture — every number is in a tool result already.
+12. **Say no to what mechlint does not do:** modelling parts (build123d-mcp, or their CAD),
    simulating motion (Gazebo), printability, stress. Point at the right tool; do not approximate.
-11. **`write_inertials` is the only tool that writes,** and only to a generated file the
-    description includes — never to the URDF itself. Ask before calling it, and only after the
-    numbers have been looked at. It refuses to overwrite a file mechlint did not generate, and
-    refuses any report computed with overrides. Everything else carries `readOnlyHint`.
+13. **Two tools write, neither to the description.** `write_inertials` writes a generated file
+    the description includes: ask before calling it, and only after the numbers have been looked
+    at. It refuses to overwrite a file mechlint did not generate, and refuses any report computed
+    with overrides. `render_pose` writes a PNG and overwrites only an earlier render. Everything
+    else carries `readOnlyHint`.
 
 ## The shape of a good answer
 

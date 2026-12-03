@@ -231,6 +231,9 @@ def test_the_cli_can_try_a_different_servo_without_editing_the_file(dast1_dir: P
 def test_check_runs_both_halves_under_one_exit_code(dast1_dir: Path) -> None:
     result = runner.invoke(app, ["check", "-c", str(dast1_dir / "mechlint.yaml")])
 
-    assert result.exit_code == 0  # warnings only, and every joint holds
+    # Every joint holds and the URDF checks only warn; the fail is drift's (D001).
+    assert result.exit_code == 1
     assert "U001" in result.output  # the checks half
     assert "worst margin" in result.output  # the torque half
+    assert "D001  fail  joint_3 in link_1.stp" in result.output  # the drift half
+    assert "D001  drift" not in result.output  # it ran, so it is not listed as not run

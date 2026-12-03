@@ -123,11 +123,35 @@ CHECKS: dict[str, CheckSpec] = {
         ),
         CheckSpec(
             "D001",
-            "URDF joint spacing disagrees with the CAD",
-            "One of the two is stale. Re-export, or re-measure.",
+            "URDF joint axis disagrees with the CAD bore it turns in",
+            "One of the two is stale. Move the joint <origin> to the axis the CAD gives "
+            "(the message says where), or fix the part and re-export it.",
+        ),
+        CheckSpec(
+            "D005",
+            "URDF mass disagrees with the mass computed from the CAD",
+            "The <inertial> was written for an older version of the part, or by hand. Re-run "
+            "`mechlint inertia --write` and include the result.",
+        ),
+        CheckSpec(
+            "D006",
+            "Geometry changed since the accepted baseline",
+            "Review the change -- D001 and D005 say whether the URDF still agrees -- then "
+            "accept it: `mechlint drift --format json > <baseline>`, and commit that file.",
+        ),
+        CheckSpec(
+            "D007",
+            "STEP and mesh of one link are not the same part",
+            "They differ in size or position, so one of them is from an older version of the "
+            "part, or exported in another frame. Re-export both from the same model.",
         ),
     )
 }
+
+#: Why a drift check is missing from a report that did not run ``drift``. Shared, so
+#: ``urdf-check`` and ``torque`` say the same thing and ``check`` can remove it.
+DRIFT_SKIPPED = "drift is its own command: run `mechlint drift`"
+DRIFT_CHECKS = ("D001", "D005", "D006", "D007")
 
 
 class Finding(BaseModel):
@@ -222,7 +246,7 @@ def check_urdf(
     ]
     skipped = {
         "T001": "static torque is its own command: run `mechlint torque`",
-        "D001": "drift arrives in M4",
+        "D001": DRIFT_SKIPPED,
     }
     if config is None or not any(config.actuators.drives().values()):
         reason = "needs actuators.joints in mechlint.yaml to say which servo is where"
@@ -400,6 +424,7 @@ def _d003_names(model: RobotModel, config: MechlintConfig | None) -> Iterator[Fi
     for where, names, known, kind in (
         ("materials.links", config.materials.links, links, "link"),
         ("components", config.components, links, "link"),
+        ("parts", config.parts, links, "link"),
         ("actuators.joints", config.actuators.joints, joints, "joint"),
     ):
         for name in names:

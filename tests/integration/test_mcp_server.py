@@ -20,8 +20,15 @@ import pytest
 
 mcp_server = pytest.importorskip("mechlint.mcp.server", reason="needs the optional [mcp] extra")
 
-READ_ONLY = {"inspect_robot", "check_urdf", "compute_inertia", "torque_budget", "list_actuators"}
-WRITES = {"write_inertials"}
+READ_ONLY = {
+    "inspect_robot",
+    "check_urdf",
+    "check_drift",
+    "compute_inertia",
+    "torque_budget",
+    "list_actuators",
+}
+WRITES = {"write_inertials", "render_pose"}
 TOOLS = READ_ONLY | WRITES
 
 
@@ -43,10 +50,10 @@ def test_every_tool_built_so_far_is_exposed() -> None:
     assert {tool.name for tool in listed()} == TOOLS
 
 
-def test_only_write_inertials_may_write() -> None:
-    """llms.md promises exactly one writing tool. A host gates on this annotation,
+def test_only_the_two_writing_tools_may_write() -> None:
+    """llms.md promises exactly two writing tools. A host gates on this annotation,
     so getting it wrong on an inspect tool costs the user a permission prompt --
-    and getting it wrong on the writing one costs them a file."""
+    and getting it wrong on a writing one costs them a file."""
     for tool in listed():
         assert tool.annotations is not None, tool.name
         assert tool.annotations.read_only_hint is (tool.name in READ_ONLY), tool.name
@@ -62,6 +69,8 @@ def test_the_server_tells_the_host_the_house_rules() -> None:
     """The 'numbers come from tools' policy has to reach the model, not just docs/llms.md."""
     assert "check_urdf" in mcp_server.INSTRUCTIONS
     assert "inspect_robot" in mcp_server.INSTRUCTIONS
+    assert "check_drift" in mcp_server.INSTRUCTIONS
+    assert "never read a number off" in mcp_server.INSTRUCTIONS
 
 
 def test_inspect_robot_returns_the_chain(config: str) -> None:
@@ -82,7 +91,7 @@ def test_check_urdf_returns_findings_with_ids_and_fixes(config: str) -> None:
     assert set(findings) == {"U001", "M001"}
     assert findings["U001"]["fix"]
     assert findings["M001"]["fix"]
-    assert "D001" in payload["skipped"]  # silence about an unbuilt check is not a pass
+    assert "D001" in payload["skipped"]  # not run here is not a pass: check_drift runs it
 
 
 def test_compute_inertia_says_where_each_mass_came_from(config: str) -> None:
@@ -433,3 +442,47 @@ def test_a_payload_link_that_does_not_exist_is_a_result_not_a_traceback(config: 
 
     assert payload["ok"] is False
     assert "no link called 'nose'" in payload["error"]
+
+
+# --------------------------------------------------------------------------- M4
+
+
+def test_check_drift_finds_the_joint_3_bore_and_the_stale_base(config: str) -> None:
+    pytest.importorskip("build123d", reason="needs the optional [step] extra")
+    payload = call("check_drift", config=config)
+    findings = {(f["check"], f["subject"]): f for f in payload["findings"]}
+
+    assert payload["ok"] is False
+    assert set(findings) == {("D001", "joint_3 in link_1.stp"), ("D005", "base_link")}
+    axis = next(a for a in payload["axes"] if a["joint"] == "joint_3" and a["side"] == "parent")
+    assert axis["offset_mm"] == pytest.approx(1.5, abs=1e-6)
+    assert axis["cad_xyz"] == pytest.approx([0.015, -0.084, 1.37])
+    assert findings[("D001", "joint_3 in link_1.stp")]["fix"]
+
+
+def test_check_drift_takes_a_tolerance(config: str) -> None:
+    pytest.importorskip("build123d", reason="needs the optional [step] extra")
+    payload = call("check_drift", config=config, tolerance_mm=2.0)
+
+    assert "D001" not in {f["check"] for f in payload["findings"]}
+
+
+def test_render_pose_writes_a_png_and_says_what_is_not_geometry(config: str, tmp_path) -> None:
+    pytest.importorskip("matplotlib", reason="needs the optional [render] extra")
+    out = tmp_path / "pose.png"
+    payload = call("render_pose", config=config, output_path=str(out), pose="zero")
+
+    assert payload["ok"] is True, payload
+    assert out.is_file()
+    assert payload["omitted"] == ["kinect_link"]  # on its stand beside the arm
+    assert payload["overlay"] and "never from this image" in payload["note"]
+
+
+def test_render_pose_refuses_a_file_it_did_not_write(config: str, tmp_path) -> None:
+    pytest.importorskip("matplotlib", reason="needs the optional [render] extra")
+    theirs = tmp_path / "photo.png"
+    theirs.write_bytes(b"not a mechlint render")
+    payload = call("render_pose", config=config, output_path=str(theirs), pose="zero")
+
+    assert payload["ok"] is False
+    assert payload["hint"]

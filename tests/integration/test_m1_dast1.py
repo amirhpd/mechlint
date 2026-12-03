@@ -152,7 +152,7 @@ def test_the_measured_mass_wins_over_the_estimate(
 def test_the_urdf_base_mass_is_stale(model: RobotModel, config: MechlintConfig) -> None:
     """inertials.xacro was generated on 2026-11-19; base_1.stl was re-exported on 11-27.
     The URDF still says 291.9 g where the current mesh gives 588.3 g. Nothing a joint
-    carries, so no torque moves -- but it is the mass mismatch drift (M4) has to report."""
+    carries, so no torque moves -- but it is the mass mismatch drift reports (D005)."""
     base = next(link for link in compute_inertia(model, config).links if link.link == "base_link")
 
     assert model.declared_inertial("base_link").mass == pytest.approx(0.291878)
@@ -277,11 +277,14 @@ def test_the_cli_finds_its_own_config(dast1_dir: Path, tmp_path: Path) -> None:
     result = runner.invoke(app, ["check", "-c", str(dast1_dir / "mechlint.yaml"), "-f", "json"])
     payload = json.loads(result.output)
 
-    # Warnings only, and every judged joint holds 100 g: exit 0.
-    assert result.exit_code == 0
+    # The URDF checks warn only and every judged joint holds 100 g -- but the joint_3
+    # bore in link_1.stp is 1.5 mm off the URDF's axis, and that is a fail (D001).
+    assert result.exit_code == 1
     assert payload["checks"]["robot"] == "dast_1"
-    assert payload["torque"]["robot"] == "dast_1"
-    assert payload["ok"] is True
+    assert payload["checks"]["ok"] is True
+    assert payload["torque"]["ok"] is True
+    assert payload["drift"]["ok"] is False
+    assert payload["ok"] is False
 
 
 def test_the_cli_writes_inertials_for_the_fixture(dast1_dir: Path, tmp_path: Path) -> None:

@@ -210,6 +210,34 @@ class Scenario(_Strict):
     )
 
 
+class DriftConfig(_Strict):
+    """How close the URDF and the CAD have to agree before ``drift`` calls it a mismatch."""
+
+    tolerance_mm: float = Field(
+        default=0.5,
+        gt=0.0,
+        description="How far, in real millimetres, a joint axis in the URDF may sit from the "
+        "bore the CAD puts it in (D001). A printed part is good to a few tenths.",
+    )
+    search_mm: float = Field(
+        default=10.0,
+        gt=0.0,
+        description="How far from the URDF's axis to look for a parallel bore at all. An axis "
+        "with nothing inside this radius is reported as unmatched, not judged.",
+    )
+    mass_tolerance: float = Field(
+        default=0.05,
+        gt=0.0,
+        description="Relative difference between the URDF's <mass> and the mass mechlint "
+        "computes before D005 calls the inertial stale. 0.05 is 5 %.",
+    )
+    baseline: Path | None = Field(
+        default=None,
+        description="A committed `mechlint drift --format json` output, relative to this file. "
+        "Geometry whose hash differs from it is reported (D006).",
+    )
+
+
 class MechlintConfig(_Strict):
     """A whole ``mechlint.yaml``."""
 
@@ -223,6 +251,12 @@ class MechlintConfig(_Strict):
     components: dict[str, list[Component]] = Field(default_factory=dict)
     actuators: ActuatorsConfig = Field(default_factory=ActuatorsConfig)
     scenario: Scenario = Field(default_factory=Scenario)
+    parts: dict[str, Path] = Field(
+        default_factory=dict,
+        description="{link: STEP file}, relative to this file, for a link whose STEP is not "
+        "beside its mesh with the same name (link_1.stl -> link_1.step).",
+    )
+    drift: DriftConfig = Field(default_factory=DriftConfig)
 
     _source_path: Path | None = PrivateAttr(default=None)
 
@@ -260,6 +294,10 @@ class MechlintConfig(_Strict):
     @property
     def actuator_db_path(self) -> Path | None:
         return None if self.actuator_db is None else self.resolve(self.actuator_db)
+
+    @property
+    def baseline_path(self) -> Path | None:
+        return None if self.drift.baseline is None else self.resolve(self.drift.baseline)
 
 
 def applied_overrides(**values: object) -> dict[str, object]:

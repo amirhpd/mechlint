@@ -22,8 +22,9 @@ SUBCOMMANDS = [
     "render",
     "check",
 ]
-BUILT = ["inspect", "inertia", "urdf-check", "torque", "check"]
-UNBUILT = ["drift", "render"]
+#: Every command that reads a robot and prints a report. `render` writes a picture, so
+#: its tests give it a temporary path rather than letting it land in the working tree.
+BUILT = ["inspect", "inertia", "urdf-check", "torque", "drift", "check"]
 
 #: A model with a sane tensor for its 0.1 x 0.1 x 0.4 box, so nothing is flagged.
 SANE = f'<link name="base">{inertial(0.5, (0.00708, 0.00708, 0.000833))}{box("0.1 0.1 0.4")}</link>'
@@ -61,15 +62,6 @@ def test_bare_invocation_shows_help_rather_than_a_traceback() -> None:
 @pytest.mark.parametrize("name", SUBCOMMANDS)
 def test_each_subcommand_has_help(name: str) -> None:
     assert runner.invoke(app, [name, "--help"]).exit_code == 0
-
-
-@pytest.mark.parametrize("name", UNBUILT)
-def test_unbuilt_subcommands_exit_2_and_name_their_milestone(name: str) -> None:
-    """Exit 2 is 'not implemented', distinct from 1, which means a check failed."""
-    result = runner.invoke(app, [name])
-
-    assert result.exit_code == 2
-    assert "not implemented yet" in result.output
 
 
 def test_an_unknown_subcommand_is_an_error() -> None:

@@ -9,14 +9,17 @@ three doors -- terminal, chat, CI -- show the same numbers by construction.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from pydantic import BaseModel, computed_field, model_validator
 
 from mechlint.core.actuators import Actuator
-from mechlint.core.checks import CHECKS, CheckReport, Severity
+from mechlint.core.checks import CHECKS, DRIFT_CHECKS, CheckReport, Finding, Severity
+from mechlint.core.drift import DriftReport
 from mechlint.core.inertia import InertiaReport
 from mechlint.core.torque import JointTorque, TorqueCase, TorqueReport
 from mechlint.core.urdf import JointSummary, RobotSummary
+from mechlint.render.pose import RenderResult
 
 SEVERITY_ORDER = {Severity.FAIL: 0, Severity.WARN: 1, Severity.INFO: 2}
 
@@ -503,6 +506,210 @@ def torque_markdown(report: TorqueReport) -> str:
     return "\n".join(lines) + "\n"
 
 
+# --------------------------------------------------------------------------- drift
+
+
+def _findings_rows(findings: list[Finding]) -> list[str]:
+    if not findings:
+        return []
+    ordered = sorted(findings, key=lambda f: (SEVERITY_ORDER[f.severity], f.check))
+    width = max(len(f.subject) for f in ordered)
+    return [
+        f"  {f.check}  {f.severity.value:<4}  {f.subject:<{width}}  {f.message}" for f in ordered
+    ]
+
+
+def _radii(radii: list[float]) -> str:
+    if not radii:
+        return "—"
+    if len(radii) <= 3:
+        return "r " + ", ".join(f"{r:g}" for r in radii)
+    return f"r {radii[0]:g} … {radii[-1]:g} ({len(radii)})"
+
+
+def _axis_state(offset: float | None, ok: bool | None, found: bool) -> str:
+    if not found:
+        return "not found"
+    return f"{offset:.2f} mm" + ("  " if ok is not False else " !")
+
+
+def render_drift(report: DriftReport) -> str:
+    """CAD against URDF: axes, spacing, masses, what changed since the baseline."""
+    lines = [
+        f"{report.robot} — {report.source}",
+        "  ·  ".join(
+            (
+                f"model scale: {report.model_scale:g} m per URDF unit",
+                f"axis tolerance {report.tolerance_mm:g} mm",
+                f"search {report.search_mm:g} mm",
+                f"mass tolerance {report.mass_tolerance:.0%}",
+            )
+        ),
+    ]
+
+    if report.axes:
+        rows = [
+            (
+                axis.joint,
+                axis.side,
+                axis.part or "—",
+                _radii(axis.radii_mm),
+                _axis_state(axis.offset_mm, axis.ok, axis.found),
+            )
+            for axis in report.axes
+        ]
+        lines += [
+            "",
+            "joint axes against the CAD bores",
+            *_columns(("joint", "end", "part", "bore", "offset"), rows),
+        ]
+
+    if report.spacings:
+        rows = [
+            (
+                spacing.link,
+                f"{spacing.joints[0]} ↔ {spacing.joints[1]}",
+                f"{spacing.urdf_mm:.3f} mm",
+                f"{spacing.cad_mm:.3f} mm",
+                f"{spacing.difference_mm:+.3f} mm",
+            )
+            for spacing in report.spacings
+        ]
+        lines += [
+            "",
+            "joint-to-joint (URDF) against hole-to-hole (CAD), parallel axes in one part",
+            *_columns(("link", "axes", "URDF", "CAD", "difference"), rows),
+        ]
+
+    if report.masses:
+        rows = [
+            (
+                mass.link,
+                f"{mass.urdf_mass_kg * 1e3:.1f} g",
+                f"{mass.computed_mass_kg * 1e3:.1f} g" + (" *" if mass.convex_hull else ""),
+                "—" if mass.com_shift_mm is None else f"{mass.com_shift_mm:.1f} mm",
+                f"{mass.ratio:.2f}x" + ("  " if mass.ok else " !"),
+            )
+            for mass in report.masses
+        ]
+        lines += [
+            "",
+            "<inertial> in the URDF against the mass mechlint computes",
+            *_columns(("link", "URDF", "computed", "COM apart", "ratio"), rows),
+        ]
+        if any(mass.convex_hull for mass in report.masses):
+            lines.append("  * convex hull of an open mesh: an upper bound (M001)")
+
+    without = sorted({part.link for part in report.parts if part.step is None and not part.sidecar})
+    if without and "D001" not in report.skipped:
+        lines += ["", f"  no STEP, so no axes measured: {', '.join(without)}"]
+    notes = [f"  {part.link}: {part.note}" for part in report.parts if part.note]
+    if notes:
+        lines += ["", *notes]
+
+    if report.baseline is not None:
+        lines += [
+            "",
+            f"  baseline {report.baseline}: "
+            + (
+                f"{len(report.changes)} file(s) differ" if report.changes else "no geometry changed"
+            ),
+        ]
+
+    rows_ = _findings_rows(report.findings)
+    lines += ["", *rows_] if rows_ else ["", "  no findings"]
+    tally = {s: sum(1 for f in report.findings if f.severity is s) for s in Severity}
+    summary = ", ".join(f"{tally[s]} {s.value}" for s in Severity if tally[s])
+    if summary:
+        lines += ["", f"  {summary}"]
+    fixes = sorted({f.check for f in report.findings if f.severity is not Severity.INFO})
+    if fixes:
+        lines += ["", "how to fix:"] + [f"  {check}  {CHECKS[check].fix}" for check in fixes]
+    return "\n".join([*lines, *_skipped(report.skipped)])
+
+
+def drift_markdown(report: DriftReport) -> str:
+    lines = [
+        f"# mechlint drift — {report.robot}",
+        "",
+        f"`{report.source}` · axis tolerance {report.tolerance_mm:g} mm · mass tolerance "
+        f"{report.mass_tolerance:.0%} · **{'pass' if report.ok else 'fail'}**",
+    ]
+    if report.axes:
+        lines += ["", "| Joint | End | Part | Bore | Offset |", "|---|---|---|---|---|"]
+        for axis in report.axes:
+            state = _axis_state(axis.offset_mm, axis.ok, axis.found)
+            state = state.replace(" !", " **fail**").rstrip()
+            lines.append(
+                f"| `{axis.joint}` | {axis.side} | {axis.part or '—'} | "
+                f"{_radii(axis.radii_mm)} mm | {state} |"
+            )
+    if report.spacings:
+        lines += ["", "| Link | Axes | URDF | CAD | Difference |", "|---|---|---|---|---|"]
+        lines += [
+            f"| `{s.link}` | `{s.joints[0]}` ↔ `{s.joints[1]}` | {s.urdf_mm:.3f} mm | "
+            f"{s.cad_mm:.3f} mm | {s.difference_mm:+.3f} mm |"
+            for s in report.spacings
+        ]
+    if report.masses:
+        lines += ["", "| Link | URDF | Computed | Ratio |", "|---|---|---|---|"]
+        lines += [
+            f"| `{m.link}` | {m.urdf_mass_kg * 1e3:.1f} g | {m.computed_mass_kg * 1e3:.1f} g"
+            + (" (convex hull)" if m.convex_hull else "")
+            + f" | {m.ratio:.2f}×{'' if m.ok else ' **stale**'} |"
+            for m in report.masses
+        ]
+    lines += ["", "| ID | Severity | Subject | Finding |", "|---|---|---|---|"]
+    findings = sorted(report.findings, key=lambda f: (SEVERITY_ORDER[f.severity], f.check))
+    lines += [
+        f"| [{f.check}](checks.md) | {f.severity.value} | `{f.subject}` | {f.message} |"
+        for f in findings
+    ] or ["| — | — | — | the URDF agrees with the CAD |"]
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- render
+
+
+def render_picture(result: RenderResult) -> str:
+    """What was drawn, where it went, and what in it is not geometry."""
+    state = "wrote" if result.created else "replaced"
+    lines = [
+        f"{state} {result.path}",
+        f"  {result.robot} — {result.pose_source}",
+        "  " + "   ".join(f"{name} {value:+.3f}" for name, value in result.pose.items()),
+        f"  views: {', '.join(result.views)}",
+    ]
+    if result.overrides:
+        lines.append(
+            "  set for this call: "
+            + ", ".join(f"{name} = {value:+.3f}" for name, value in result.overrides.items())
+        )
+    if result.omitted:
+        lines.append(f"  not drawn (fixed beside the arm): {', '.join(result.omitted)}")
+    lines += ["", "not geometry:"] + [f"  {item}" for item in result.overlay]
+    return "\n".join([*lines, "", f"  {result.note}"])
+
+
+def picture_markdown(result: RenderResult) -> str:
+    lines = [
+        f"# mechlint render — {result.robot}",
+        "",
+        f"![{result.pose_source}]({result.path.name})",
+        "",
+        f"{result.pose_source}. Pose: "
+        + ", ".join(f"`{name}` {value:+.3f}" for name, value in result.pose.items())
+        + ".",
+        "",
+        "Not geometry:",
+        "",
+        *[f"- {item}" for item in result.overlay],
+        "",
+        f"*{result.note}*",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 # --------------------------------------------------------------------------- actuators
 
 
@@ -658,26 +865,46 @@ class FullReport(BaseModel):
 
     checks: CheckReport
     torque: TorqueReport | None = None
+    drift: DriftReport | None = None
 
     @model_validator(mode="after")
-    def _torque_is_no_longer_skipped(self) -> FullReport:
-        """``urdf-check`` lists T001 as "run `mechlint torque`". Here it just ran."""
-        if self.torque is not None and "T001" in self.checks.skipped:
-            self.checks = self.checks.model_copy(
-                update={"skipped": {k: v for k, v in self.checks.skipped.items() if k != "T001"}}
-            )
+    def _ran_here_is_not_skipped(self) -> FullReport:
+        """``urdf-check`` lists T001 as "run `mechlint torque`" and the drift checks as
+        "run `mechlint drift`". Here they just ran, so neither report says otherwise."""
+        ran: set[str] = set()
+        if self.torque is not None:
+            ran.add("T001")
+        if self.drift is not None:
+            ran.update(DRIFT_CHECKS)
+        self.checks = _without_skipped(self.checks, ran)
+        if self.torque is not None:
+            self.torque = _without_skipped(self.torque, ran)
         return self
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def ok(self) -> bool:
-        return self.checks.ok and (self.torque is None or self.torque.ok)
+        return (
+            self.checks.ok
+            and (self.torque is None or self.torque.ok)
+            and (self.drift is None or self.drift.ok)
+        )
+
+
+def _without_skipped(report: Any, ran: set[str]) -> Any:
+    if not ran & set(report.skipped):
+        return report
+    return report.model_copy(
+        update={"skipped": {k: v for k, v in report.skipped.items() if k not in ran}}
+    )
 
 
 def render_full(report: FullReport) -> str:
     parts = [render_checks(report.checks)]
     if report.torque is not None:
         parts += ["", "=" * 78, "", render_torque(report.torque)]
+    if report.drift is not None:
+        parts += ["", "=" * 78, "", render_drift(report.drift)]
     return "\n".join(parts)
 
 
@@ -685,4 +912,6 @@ def full_markdown(report: FullReport) -> str:
     parts = [checks_markdown(report.checks)]
     if report.torque is not None:
         parts.append(torque_markdown(report.torque))
+    if report.drift is not None:
+        parts.append(drift_markdown(report.drift))
     return "\n".join(parts)

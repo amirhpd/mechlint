@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from mechlint.core import chain, units
 from mechlint.core.actuators import Actuator, ActuatorDatabase, bundled
-from mechlint.core.checks import Finding, Severity, finding
+from mechlint.core.checks import DRIFT_SKIPPED, Finding, Severity, finding
 from mechlint.core.config import (
     JointDrive,
     MechlintConfig,
@@ -314,7 +314,7 @@ def torque_budget(
         joints=results,
         unjudged=[j.joint for j in results if not j.judged],
         findings=findings,
-        skipped={"D001": "drift arrives in M4"},
+        skipped={"D001": DRIFT_SKIPPED},
     )
 
 

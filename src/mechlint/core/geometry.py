@@ -1,10 +1,10 @@
 """Mass properties from geometry.
 
-Meshes (STL, OBJ, PLY -- anything trimesh reads) today. STEP is recognised and
-refused with a hint rather than mis-parsed: reading it needs the OCCT kernel
-behind the ``[step]`` extra, and it earns its keep in M4, where ``drift``
-compares hole positions that a mesh simply does not carry. Results are SI:
-metres, kilograms, kg*m^2.
+Meshes (STL, OBJ, PLY -- anything trimesh reads). STEP is recognised and
+refused here with a hint rather than mis-parsed: a URDF references meshes, and
+mass is computed from the mesh the simulator will load. The STEP beside it is
+read by ``drift`` (:mod:`mechlint.core.step`), for the hole positions a mesh
+does not carry. Results are SI: metres, kilograms, kg*m^2.
 
 The caller says how big one mesh unit is, in metres, via ``scale``. A part
 exported from CAD in millimetres is ``scale=units.MM``. Nothing here guesses.
@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 Vec3 = tuple[float, float, float]
 Mat3 = tuple[Vec3, Vec3, Vec3]
 
-#: Recognised so the failure says "not yet" instead of "could not parse".
+#: Recognised so the failure says what to do instead of "could not parse".
 STEP_SUFFIXES = frozenset({".step", ".stp"})
 
 
@@ -88,8 +88,9 @@ def load_mesh(path: str | Path) -> trimesh.Trimesh:
         raise FileNotFoundError(f"mesh not found: {path}")
     if path.suffix.lower() in STEP_SUFFIXES:
         raise NotImplementedError(
-            f"{path.name} is a STEP file, which mechlint cannot read yet (planned for M4, "
-            "with the [step] extra). Export the same part as STL and point the URDF at that."
+            f"{path.name} is a STEP file. Mass comes from the mesh the URDF references, as "
+            "the simulator loads it: export the same part as STL and point the URDF at that. "
+            "Keep the STEP beside it -- `mechlint drift` reads its holes."
         )
     loaded: Any = trimesh.load(path, force="mesh")
     if not isinstance(loaded, trimesh.Trimesh):

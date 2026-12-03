@@ -7,7 +7,7 @@ writes is a *generated* ``inertials.xacro`` that the description includes.
 Exit codes:
     0   everything checked passed
     1   a check failed (this is what turns a CI run red)
-    2   usage error, or a subcommand that is not implemented yet
+    2   usage error, or an input that could not be read
 """
 
 from __future__ import annotations
@@ -23,10 +23,13 @@ from mechlint.core import units
 from mechlint.core.actuators import ActuatorDatabase, TableNotFound, load_database
 from mechlint.core.checks import check_urdf
 from mechlint.core.config import MechlintConfig
+from mechlint.core.drift import DriftError
+from mechlint.core.drift import drift as run_drift
 from mechlint.core.inertia import WriteRefused, compute_inertia, write_inertials
 from mechlint.core.report import FullReport
 from mechlint.core.torque import DEFAULT_SAMPLES, torque_budget
 from mechlint.core.urdf import DescriptionError, PackageResolver, RobotModel
+from mechlint.render import RenderUnavailable, render_pose
 
 app = typer.Typer(
     name="mechlint",
@@ -37,11 +40,6 @@ app = typer.Typer(
 )
 
 DEFAULT_CONFIG = "mechlint.yaml"
-
-#: Which milestone each unbuilt subcommand lands in. Printed by the stubs so
-#: nobody has to read the plan to find out whether a command is missing or
-#: just unbuilt.
-_MILESTONE = {"drift": "M4", "render": "M4"}
 
 
 # --------------------------------------------------------------------------- shared options
@@ -512,15 +510,119 @@ def actuators(
 
 
 @app.command()
-def drift() -> None:
-    """Disagreements between the CAD and the URDF that describes it (D0xx)."""
-    _not_implemented("drift")
+def drift(
+    description: Description = None,
+    config: Config = None,
+    model_scale: ModelScale = None,
+    package_path: PackagePaths = None,
+    xacro_arg: XacroArgs = None,
+    output_format: Format = "table",
+    baseline: Annotated[
+        Path | None,
+        typer.Option(
+            "--baseline",
+            "-b",
+            help="An earlier `mechlint drift --format json`, to report what changed since "
+            "(D006). Overrides drift.baseline.",
+        ),
+    ] = None,
+    tolerance_mm: Annotated[
+        float | None,
+        typer.Option(
+            "--tolerance-mm", help="How far a joint axis may sit from its bore (D001), real mm."
+        ),
+    ] = None,
+    search_mm: Annotated[
+        float | None,
+        typer.Option("--search-mm", help="How far from a joint axis to look for a bore at all."),
+    ] = None,
+    mass_tolerance: Annotated[
+        float | None,
+        typer.Option("--mass-tolerance", help="Relative URDF-vs-computed mass gap for D005."),
+    ] = None,
+    actuator_db: ActuatorDb = None,
+) -> None:
+    """Disagreements between the CAD and the URDF that describes it (D001, D005-D007)."""
+    project, model = _load(description, config, model_scale, package_path, xacro_arg)
+    try:
+        result = run_drift(
+            model,
+            project,
+            actuators=_actuator_database(actuator_db, project),
+            tolerance_mm=tolerance_mm,
+            search_mm=search_mm,
+            mass_tolerance=mass_tolerance,
+            baseline=baseline,
+        )
+    except DriftError as error:
+        _fail(error.message, error.hint)
+    except ValueError as error:
+        _fail(str(error))
+    _emit(result, output_format, render.render_drift(result), render.drift_markdown(result))
+    raise typer.Exit(code=0 if result.ok else 1)
 
 
 @app.command("render")
-def render_png() -> None:
+def render_png(
+    description: Description = None,
+    config: Config = None,
+    model_scale: ModelScale = None,
+    package_path: PackagePaths = None,
+    xacro_arg: XacroArgs = None,
+    output_format: Format = "table",
+    output: Annotated[
+        Path,
+        typer.Option("--output", "-o", help="PNG to write. A directory gets one inside it."),
+    ] = Path("mechlint-render.png"),
+    pose: Annotated[
+        str,
+        typer.Option(
+            "--pose",
+            help="worst: the pose `torque` finds hardest for its least-margin joint. "
+            "zero: every joint at zero.",
+        ),
+    ] = "worst",
+    joint: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--joint",
+            "-j",
+            metavar="JOINT=VALUE",
+            help="Set one joint, in rad or m, on top of --pose. Repeatable.",
+        ),
+    ] = None,
+    payload: Payloads = None,
+    actuator_db: ActuatorDb = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Overwrite a file mechlint did not render.")
+    ] = False,
+) -> None:
     """Multi-view PNG of a pose, with labelled joint frames. For the human, not for numbers."""
-    _not_implemented("render")
+    project, model = _load(description, config, model_scale, package_path, xacro_arg)
+    values = {}
+    for name, text in _pairs(joint, "--joint").items():
+        try:
+            values[name] = float(text)
+        except ValueError:
+            _fail(f"--joint {name}={text!r}: the value must be a number (rad or m)")
+    try:
+        result = render_pose(
+            model,
+            project,
+            output=output,
+            pose=pose,  # type: ignore[arg-type]
+            joints=values,
+            actuators=_actuator_database(actuator_db, project),
+            payloads_g=payload or None,
+            force=force,
+        )
+    except RenderUnavailable as error:
+        _fail(error.message, error.hint)
+    except WriteRefused as error:
+        _fail(error.message, error.hint)
+    except ValueError as error:
+        _fail(str(error))
+    _emit(result, output_format, render.render_picture(result), render.picture_markdown(result))
 
 
 @app.command()
@@ -558,18 +660,15 @@ def check(
         )
     except ValueError as error:
         _fail(str(error))
-    result = FullReport(checks=check_urdf(model, project, actuators=database), torque=budget)
+    try:
+        drifted = run_drift(model, project, actuators=database)
+    except DriftError as error:
+        _fail(error.message, error.hint)
+    result = FullReport(
+        checks=check_urdf(model, project, actuators=database), torque=budget, drift=drifted
+    )
     _emit(result, output_format, render.render_full(result), render.full_markdown(result))
     raise typer.Exit(code=0 if result.ok else 1)
-
-
-def _not_implemented(command: str) -> None:
-    typer.secho(
-        f"mechlint {command}: not implemented yet (planned for {_MILESTONE[command]}).",
-        err=True,
-        fg=typer.colors.YELLOW,
-    )
-    raise typer.Exit(code=2)
 
 
 if __name__ == "__main__":

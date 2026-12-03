@@ -32,6 +32,8 @@ dependencies = [
 [project.optional-dependencies]
 # STEP input: exact volume and hole/axis positions. Big wheels (OCP), hence optional.
 step = ["build123d>=0.9"]
+# `mechlint render`: multi-view PNG of a pose, drawn headless with the Agg backend.
+render = ["matplotlib>=3.8"]
 # Dynamic torques (RNEA) and self-collision. Roadmap, not v1.
 dyn = ["pin>=3.0"]
 # MCP server, so an LLM host can call the same functions.
