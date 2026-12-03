@@ -1,9 +1,9 @@
 """M1 on the real robot: what `urdf-check` and `inertia` say about DAST-1 today.
 
-The plan names this milestone done when, on this fixture, mechlint reports U001
-(the model is in decimetres), U005/U006 (the `default_inertial` macro), M001
-(`arm_1.stl` and `base.stl` are not watertight), and writes an `inertials.xacro`
-for every link it can compute. These tests are that sentence, executable.
+M1 was signed off on the 5-DOF snapshot, whose placeholder tensors tripped U005/U006
+(see git history). The 6-DOF design already carries mechlint's own inertials, so those
+checks are covered by tests/unit/test_checks.py, and here the robot must come out clean
+of them: what is left is U001 (the model is in decimetres) and M001 (four open meshes).
 
 The numbers here are pinned. When a mesh changes, re-record them deliberately --
 see tests/fixtures/dast1/PROVENANCE.md -- rather than loosening the tolerance.
@@ -26,21 +26,31 @@ from mechlint.core.urdf import PackageResolver, RobotModel
 runner = CliRunner()
 
 #: PLA at 1240 kg/m^3 and the 30 % infill in the fixture's mechlint.yaml, plus the
-#: components declared there: a 55 g MG996R from the actuator database on each of the
-#: first five links, and a 30 g gripper motor given as a literal mass.
-#: base_link's shell is 210 g because it was weighed; the rest are estimates.
-#: arm_1 and base come from a convex hull, so they are upper bounds (M001).
+#: servos declared there, with their masses from the actuator database. Nothing printed
+#: is weighed; the Kinect's 500 g is a datasheet figure given as measured_mass_g.
+#: base_link, link_2, link_3 and link_4 come from a convex hull, so they are upper
+#: bounds (M001).
 MASS_BASELINE_G = {
-    "base_link": 265.000,
-    "rotary_link": 66.908,
-    "arm_1_link": 178.139,
-    "arm_2_link": 93.887,
-    "arm_3_link": 90.982,
-    "gripper_link": 43.277,
-    "kinect_link": 291.648,
+    "base_link": 588.284,
+    "base_2_link": 15.900,
+    "link_1": 245.894,
+    "link_2": 360.671,
+    "link_3": 113.357,
+    "link_4": 162.290,
+    "link_5": 15.171,
+    "tip_link": 18.233,
+    "kinect_link": 500.000,
 }
 
-LINKS_WITHOUT_GEOMETRY = {"world", "wrist_link", "tip", "kinect_rgb_optical_frame"}
+#: Servo masses from the actuator database, per link, as mechlint.yaml lists them.
+SERVOS = {
+    "base_link": [("ds3240", 58.0)],
+    "link_1": [("ds51150_12v", 175.0)],
+    "link_2": [("ds51150_12v", 175.0), ("mg996r", 55.0)],
+    "link_4": [("mg996r", 55.0), ("mg996r", 55.0)],
+}
+
+LINKS_WITHOUT_GEOMETRY = {"world", "tip", "kinect_rgb_optical_frame"}
 
 
 @pytest.fixture(scope="module")
@@ -71,42 +81,50 @@ def test_the_xacro_expands_without_a_sourced_ros_workspace(model: RobotModel) ->
     assert model.urdf.actuated_joint_names == [f"joint_{i}" for i in range(1, 7)]
 
 
-def test_the_milestone_checks_all_fire(model: RobotModel, config: MechlintConfig) -> None:
+def test_only_the_units_and_the_open_meshes_are_left(
+    model: RobotModel, config: MechlintConfig
+) -> None:
+    """Warnings, not failures: the description is usable, it just says what it is."""
     report = check_urdf(model, config)
-    found = {f.check for f in report.findings}
 
-    assert {"U001", "U004", "U005", "U006", "M001"} <= found
-    assert not report.ok
+    assert {f.check for f in report.findings} == {"U001", "M001"}
+    assert all(f.severity is Severity.WARN for f in report.findings)
+    assert report.ok
 
 
 def test_u001_names_the_decimetre_model(model: RobotModel, config: MechlintConfig) -> None:
-    """0.759 m of reach is plausible; 7.59 URDF units of it is not metres."""
+    """0.714 m of reach is plausible; 7.14 URDF units of it is not metres."""
     u001 = next(f for f in check_urdf(model, config).findings if f.check == "U001")
 
     assert u001.severity is Severity.WARN
     assert "decimetres" in u001.message
-    assert "0.759 m" in u001.message
+    assert "0.714 m" in u001.message
     assert "millimetres" in u001.message  # the meshes, which are scaled by 0.01
 
 
-def test_u005_and_u006_catch_the_default_inertial_macro(
+def test_the_generated_inertials_raise_no_tensor_or_mass_check(
     model: RobotModel, config: MechlintConfig
 ) -> None:
-    findings = check_urdf(model, config).findings
-    u005 = next(f for f in findings if f.check == "U005")
-    masses = [f for f in findings if f.check == "U006"]
+    """inertials.xacro replaced the default_inertial macro: no U002-U006 left to find."""
+    found = {f.check for f in check_urdf(model, config).findings}
 
-    assert len(u005.subjects) == 8
-    assert "[1, 1, 1]" in u005.message
-    assert {"arm_1_link", "arm_2_link", "arm_3_link"} <= {s for f in masses for s in f.subjects}
+    assert not found & {"U002", "U003", "U004", "U005", "U006"}
 
 
-def test_m001_names_the_two_open_meshes(model: RobotModel, config: MechlintConfig) -> None:
+def test_u007_reads_the_scaled_efforts_as_real_torque(
+    model: RobotModel, config: MechlintConfig
+) -> None:
+    """Each joint declares stall torque x 10 for the decimetre model; effort x model_scale
+    is the real figure, so U007 has nothing to say about any of the six."""
+    assert "U007" not in {f.check for f in check_urdf(model, config).findings}
+
+
+def test_m001_names_the_four_open_meshes(model: RobotModel, config: MechlintConfig) -> None:
     open_meshes = {
         f.subject.split(": ")[1] for f in check_urdf(model, config).findings if f.check == "M001"
     }
 
-    assert open_meshes == {"arm_1.stl", "base.stl"}
+    assert open_meshes == {"base_1.stl", "link_2.stl", "link_3.stl", "link_4.stl"}
 
 
 # --------------------------------------------------------------------------- inertia
@@ -122,12 +140,23 @@ def test_the_computed_masses_hold(model: RobotModel, config: MechlintConfig, lin
 def test_the_measured_mass_wins_over_the_estimate(
     model: RobotModel, config: MechlintConfig
 ) -> None:
+    """The Kinect is a box primitive: PLA density says nothing about it, the datasheet does."""
+    links = {link.link: link for link in compute_inertia(model, config).links}
+
+    assert links["kinect_link"].mass_source == "measured"
+    assert links["kinect_link"].mass_kg == pytest.approx(0.5)
+    assert links["base_link"].mass_source == "estimated"
+    assert links["base_link"].convex_hull_fallback  # base_1.stl is open
+
+
+def test_the_urdf_base_mass_is_stale(model: RobotModel, config: MechlintConfig) -> None:
+    """inertials.xacro was generated on 2026-11-19; base_1.stl was re-exported on 11-27.
+    The URDF still says 291.9 g where the current mesh gives 588.3 g. Nothing a joint
+    carries, so no torque moves -- but it is the mass mismatch drift (M4) has to report."""
     base = next(link for link in compute_inertia(model, config).links if link.link == "base_link")
 
-    assert base.mass_source == "measured"
-    assert base.shell_mass_kg == pytest.approx(0.210)
-    assert base.mass_kg == pytest.approx(0.265)  # the weighed shell plus the servo on top
-    assert base.convex_hull_fallback  # base.stl is open, so the shape is still a hull
+    assert model.declared_inertial("base_link").mass == pytest.approx(0.291878)
+    assert base.mass_kg == pytest.approx(0.588284, abs=1e-6)
 
 
 def test_the_kinect_on_its_stick_is_not_part_of_what_the_joints_hold(
@@ -139,8 +168,8 @@ def test_the_kinect_on_its_stick_is_not_part_of_what_the_joints_hold(
     report = compute_inertia(model, config)
 
     assert set(report.uncarried_links) == {"base_link", "kinect_link"}
-    assert report.carried_mass_kg == pytest.approx(0.4832, abs=1e-4)
-    assert report.total_mass_kg == pytest.approx(1.0398, abs=1e-4)
+    assert report.carried_mass_kg == pytest.approx(0.9315, abs=1e-4)
+    assert report.total_mass_kg == pytest.approx(2.0198, abs=1e-4)
 
 
 def test_the_two_totals_add_up(model: RobotModel, config: MechlintConfig) -> None:
@@ -156,21 +185,26 @@ def test_the_table_shows_both_totals(model: RobotModel, config: MechlintConfig) 
 
     table = render_inertia(compute_inertia(model, config))
 
-    assert "carried by a joint           483.2 g" in table
-    assert "not carried                  556.6 g   base_link, kinect_link" in table
+    assert "carried by a joint           931.5 g" in table
+    assert "not carried                 1088.3 g   base_link, kinect_link" in table
 
 
-def test_the_five_servos_get_their_mass_from_the_actuator_database(
+def test_the_six_servos_get_their_mass_from_the_actuator_database(
     model: RobotModel, config: MechlintConfig
 ) -> None:
-    """mechlint.yaml names `actuator: mg996r` and no mass. M2 is what makes that resolve."""
+    """mechlint.yaml names each servo by key and gives no mass: the database does."""
     report = compute_inertia(model, config)
-    servos = [c for link in report.links for c in link.components if c.label == "mg996r"]
+    servos = {
+        link.link: [(c.label, round(c.mass_kg * 1e3, 3)) for c in link.components]
+        for link in report.links
+        if link.components
+    }
 
     assert report.pending_components == []
-    assert len(servos) == 5
-    assert all(c.mass_kg == pytest.approx(0.055) for c in servos)
-    assert all("actuator db" in (c.source or "") for c in servos)
+    assert servos == SERVOS
+    sources = [c.source or "" for link in report.links for c in link.components]
+    assert len(sources) == 6
+    assert all("actuator db" in source for source in sources)
 
 
 def test_an_inertial_is_written_for_every_link_with_geometry(
@@ -230,10 +264,9 @@ def test_the_generated_inertials_clear_the_tensor_checks(
 
     remaining = {f.check for f in check_urdf(model, config).findings}
 
-    # The model is still in decimetres, the meshes are still open, and every joint still
-    # claims effort="20.0" against a servo that gives 1.079 N*m -- none of which is
-    # something an <inertial> block could have fixed.
-    assert remaining == {"U001", "M001", "U007"}
+    # The model is still in decimetres and the meshes are still open -- neither of
+    # which is something an <inertial> block could have fixed.
+    assert remaining == {"U001", "M001"}
 
 
 # --------------------------------------------------------------------------- the CLI
@@ -244,10 +277,11 @@ def test_the_cli_finds_its_own_config(dast1_dir: Path, tmp_path: Path) -> None:
     result = runner.invoke(app, ["check", "-c", str(dast1_dir / "mechlint.yaml"), "-f", "json"])
     payload = json.loads(result.output)
 
-    assert result.exit_code == 1
+    # Warnings only, and every judged joint holds 100 g: exit 0.
+    assert result.exit_code == 0
     assert payload["checks"]["robot"] == "dast_1"
     assert payload["torque"]["robot"] == "dast_1"
-    assert payload["ok"] is False
+    assert payload["ok"] is True
 
 
 def test_the_cli_writes_inertials_for_the_fixture(dast1_dir: Path, tmp_path: Path) -> None:

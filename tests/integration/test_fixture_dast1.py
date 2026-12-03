@@ -22,33 +22,50 @@ PLA_DENSITY = 1240.0
 #: Recorded from these exact bytes with trimesh 5.1.0. Meshes are in millimetres.
 #: (watertight, volume cm^3 or None, extents mm)
 MESH_BASELINE = {
-    "arm_1.stl": (False, None, (208.500, 26.000, 74.000)),
-    "arm_2.stl": (True, 104.535, (248.500, 26.000, 74.000)),
-    "arm_3.stl": (True, 96.725, (127.500, 61.500, 52.500)),
-    "base.stl": (False, None, (80.000, 80.000, 81.500)),
-    "gripper_3.stl": (True, 35.692, (67.773, 156.292, 78.258)),
-    "rotary.stl": (True, 32.012, (26.000, 74.000, 64.000)),
+    "base_1.stl": (False, None, (168.337, 208.337, 94.000)),
+    "base_2.stl": (True, 42.742, (26.000, 86.000, 90.000)),
+    "link_1.stl": (True, 190.575, (33.000, 82.700, 213.000)),
+    "link_2.stl": (False, None, (63.500, 65.200, 159.500)),
+    "link_3.stl": (False, None, (26.000, 76.000, 177.000)),
+    "link_4.stl": (False, None, (58.000, 57.750, 48.000)),
+    "link_5.stl": (True, 40.781, (26.000, 76.000, 86.000)),
+    "tip.stl": (True, 49.014, (65.331, 56.578, 167.064)),
 }
 
 #: Link origins in base_link at all-zero joints, in URDF units (decimetres).
 FK_ZERO = {
     "base_link": (0.0, 0.0, 0.0),
-    "rotary_link": (0.0, 0.0, 1.47),
-    "arm_1_link": (0.0, 0.0, 1.47),
-    "arm_2_link": (0.0, 0.0, 3.015),
-    "arm_3_link": (0.0, 0.0, 4.96),
-    "wrist_link": (0.0, 0.0, 5.84),
-    "gripper_link": (0.0, 0.0, 5.84),
-    "tip": (0.0, 0.0, 7.59),
+    "base_2_link": (0.0, 0.0, 1.685),
+    "link_1": (0.0, 0.0, 1.685),
+    "link_2": (0.0, -0.084, 3.055),
+    "link_3": (-0.2725, -0.168, 4.115),
+    "link_4": (-0.2725, -0.168, 5.025),
+    "link_5": (-0.2975, -0.1505, 4.755),
+    "tip_link": (-0.2975, -0.1505, 5.465),
+    "tip": (-0.2975, -0.1505, 7.131),
+}
+
+#: Each joint's drive stall torque at its own supply, real N*m, as the xacro states it.
+#: The URDF declares ten times these (effort_scale), because the model is in decimetres.
+STALL_NM = {
+    "joint_1": 2.36,
+    "joint_2": 11.04,
+    "joint_3": 11.04,
+    "joint_4": 1.10,
+    "joint_5": 1.10,
+    "joint_6": 1.10,
 }
 
 
 def test_the_fixture_is_complete(dast1_dir: Path) -> None:
     for name in ("dast1.urdf", "mechlint.yaml", "PROVENANCE.md"):
         assert (dast1_dir / name).is_file(), name
-    for name in ("description.urdf.xacro", "control.xacro"):
+    for name in ("description.urdf.xacro", "control.xacro", "inertials.xacro"):
         assert (dast1_dir / "urdf" / name).is_file(), name
-    assert len(list((dast1_dir / "meshes").glob("*.stl"))) == 12
+    stls = sorted(p.stem for p in (dast1_dir / "meshes").glob("*.stl"))
+    stps = sorted(p.stem for p in (dast1_dir / "meshes").glob("*.stp"))
+    assert len(stls) == 8
+    assert stps == stls  # every part has its STEP, for drift
 
 
 def test_no_absolute_paths_leaked_into_the_expanded_urdf(dast1_urdf: Path) -> None:
@@ -73,14 +90,14 @@ def test_mesh_baseline_still_holds(dast1_dir: Path, name: str) -> None:
         assert mp.mass_kg == pytest.approx(volume_cm3 * 1e-6 * PLA_DENSITY, rel=1e-3)
 
 
-def test_two_meshes_are_not_watertight(dast1_dir: Path) -> None:
-    """The reason this robot is a good fixture: M001 has something to find (arm_1, base)."""
+def test_four_meshes_are_not_watertight(dast1_dir: Path) -> None:
+    """The reason this robot is a good fixture: M001 has something to find."""
     open_meshes = {
         p.name
         for p in sorted((dast1_dir / "meshes").glob("*.stl"))
-        if "collision" not in p.name and not mass_properties(p, scale=units.MM).watertight
+        if not mass_properties(p, scale=units.MM).watertight
     }
-    assert open_meshes == {"arm_1.stl", "base.stl"}
+    assert open_meshes == {"base_1.stl", "link_2.stl", "link_3.stl", "link_4.stl"}
 
 
 def _load_urdf(dast1_dir: Path) -> yourdfpy.URDF:
@@ -109,13 +126,13 @@ def test_forward_kinematics_at_zero(dast1_dir: Path) -> None:
 
 
 def test_the_model_is_in_decimetres(dast1_dir: Path) -> None:
-    """7.59 URDF units of reach is 0.759 m only if one unit is a decimetre. Nothing in
+    """7.14 URDF units of reach is 0.714 m only if one unit is a decimetre. Nothing in
     the URDF itself says so -- which is exactly what check U001 is for."""
     urdf = _load_urdf(dast1_dir)
     urdf.update_cfg(np.zeros(6))
     reach_units = float(np.linalg.norm(urdf.get_transform("tip", "base_link")[:3, 3]))
 
-    assert reach_units == pytest.approx(7.59, abs=1e-6)
+    assert reach_units == pytest.approx(7.138790, abs=1e-6)
 
     scale = MechlintConfig.from_yaml(dast1_dir / "mechlint.yaml").robot.model_scale
     low, high = units.PLAUSIBLE_REACH_M
@@ -123,10 +140,27 @@ def test_the_model_is_in_decimetres(dast1_dir: Path) -> None:
     assert not low < reach_units < high  # unscaled, it is out of the plausible band
 
 
-def test_every_link_carries_the_same_placeholder_tensor(dast1_urdf: Path) -> None:
-    """U005/U006 fodder: a default_inertial macro applied to all eight links."""
-    text = dast1_urdf.read_text()
+def test_every_link_takes_its_inertial_from_inertials_xacro(dast1_dir: Path) -> None:
+    """No placeholders left: each link with geometry calls its generated macro, so the
+    tensors are mechlint's own numbers, not the old ixx = iyy = izz = 1.0."""
+    text = (dast1_dir / "dast1.urdf").read_text()
+    assert 'ixx="1.0"' not in text
 
-    assert text.count('ixx="1.0"') == 8
-    assert text.count('izz="1.0"') == 8
-    assert text.count('effort="20.0"') == 6  # U007: an MG996R stalls near 1.1 N*m
+    urdf = _load_urdf(dast1_dir)
+    massive = {name for name, link in urdf.link_map.items() if link.inertial is not None}
+    assert massive == {
+        "base_link", "base_2_link", "link_1", "link_2", "link_3", "link_4", "link_5",
+        "tip_link", "kinect_link",
+    }  # fmt: skip
+    assert urdf.link_map["kinect_link"].inertial.mass == pytest.approx(0.5)
+
+
+def test_effort_limits_are_scaled_stall_torques(dast1_dir: Path) -> None:
+    """U007 fodder: effort x model_scale must equal the stall torque, which is what the
+    xacro's effort_scale = 10 achieves on this decimetre model."""
+    urdf = _load_urdf(dast1_dir)
+    scale = float(MechlintConfig.from_yaml(dast1_dir / "mechlint.yaml").robot.model_scale)
+
+    for joint, stall in STALL_NM.items():
+        effort = urdf.joint_map[joint].limit.effort
+        assert effort * scale == pytest.approx(stall, abs=1e-9), joint

@@ -77,8 +77,8 @@ mechlint inertia --write src/description/urdf/    # generates inertials.xacro, n
 mechlint torque -P 0 -P 100 -P 200       # one column per payload; 0 g is always included
 mechlint torque --actuator joint_2=ds3225 -V 6.8  # what-if, without editing the file
 mechlint torque -V joint_2=12 -V joint_3=12        # only those joints on a 12 V rail
-mechlint torque --link-mass arm_1_link=80 --mount ceiling  # so is this
-mechlint torque --payload-at wrist_link --actuator-db my_servos.yaml
+mechlint torque --link-mass link_2=80 --mount ceiling  # so is this
+mechlint torque --payload-at link_5 --actuator-db my_servos.yaml
 mechlint actuators --min-torque 2.0 --max-mass 100 # what would fit instead
 ```
 

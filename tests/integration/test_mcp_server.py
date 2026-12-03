@@ -69,7 +69,7 @@ def test_inspect_robot_returns_the_chain(config: str) -> None:
 
     assert payload["ok"] is True
     assert payload["robot"] == "dast_1"
-    assert payload["reach_m"] == pytest.approx(0.759)
+    assert payload["reach_m"] == pytest.approx(0.71388, abs=1e-5)
     assert payload["actuated_joints"] == [f"joint_{i}" for i in range(1, 7)]
     assert {link["name"] for link in payload["links"]} >= {"base_link", "tip"}
 
@@ -78,9 +78,10 @@ def test_check_urdf_returns_findings_with_ids_and_fixes(config: str) -> None:
     payload = call("check_urdf", config=config)
     findings = {f["check"]: f for f in payload["findings"]}
 
-    assert payload["ok"] is False
-    assert {"U001", "U005", "U006", "U007", "M001"} <= set(findings)
+    assert payload["ok"] is True  # warnings only
+    assert set(findings) == {"U001", "M001"}
     assert findings["U001"]["fix"]
+    assert findings["M001"]["fix"]
     assert "D001" in payload["skipped"]  # silence about an unbuilt check is not a pass
 
 
@@ -88,9 +89,9 @@ def test_compute_inertia_says_where_each_mass_came_from(config: str) -> None:
     payload = call("compute_inertia", config=config)
     sources = {link["link"]: link["mass_source"] for link in payload["links"]}
 
-    assert sources["base_link"] == "measured"
-    assert sources["arm_2_link"] == "estimated"
-    assert payload["total_mass_kg"] == pytest.approx(1.040, abs=0.001)
+    assert sources["kinect_link"] == "measured"  # a datasheet figure for a bought part
+    assert sources["link_2"] == "estimated"
+    assert payload["total_mass_kg"] == pytest.approx(2.020, abs=0.001)
 
 
 def test_every_servo_mass_resolves_and_says_where_it_came_from(config: str) -> None:
@@ -99,22 +100,23 @@ def test_every_servo_mass_resolves_and_says_where_it_came_from(config: str) -> N
     components = [c for link in payload["links"] for c in link["components"]]
 
     assert [c for c in components if not c["ok"]] == []
-    servos = [c for c in components if c["label"] == "mg996r"]
-    assert len(servos) == 5
-    assert all("actuator db" in component["source"] for component in servos)
+    servos = sorted(c["label"] for c in components)
+    assert servos == ["ds3240", "ds51150_12v", "ds51150_12v", "mg996r", "mg996r", "mg996r"]
+    assert all("actuator db" in component["source"] for component in components)
 
 
 def test_torque_budget_judges_each_joint_against_its_servo(config: str) -> None:
     payload = call("torque_budget", config=config, payload_g=[0.0, 200.0])
     joints = {j["joint"]: j for j in payload["joints"]}
 
-    assert payload["ok"] is False
+    assert payload["ok"] is True
     assert payload["gravity_source"] == "model"
-    assert joints["joint_2"]["actuator"] == "mg996r"
+    assert joints["joint_2"]["actuator"] == "ds51150_12v"
+    assert joints["joint_2"]["supply_V"] == 12.0  # its own rail
     assert joints["joint_2"]["confidence"] == "low"
-    assert joints["joint_2"]["cases"][-1]["ok"] is False
-    assert joints["joint_6"]["cases"][-1]["ok"] is None  # no servo assigned: not judged
-    assert payload["unjudged"] == ["joint_6"]
+    assert joints["joint_4"]["actuator"] == "mg996r"
+    assert joints["joint_4"]["cases"][-1]["ok"] is True
+    assert payload["unjudged"] == []
 
 
 def test_torque_budget_echoes_the_overrides_it_was_given(config: str) -> None:
@@ -124,7 +126,7 @@ def test_torque_budget_echoes_the_overrides_it_was_given(config: str) -> None:
     assert payload["payloads_g"] == [0.0, 50.0]  # zero is always included: it is the floor
     assert payload["voltage_V"] == 4.8
     assert payload["gravity_m_s2"] == pytest.approx([0.0, 0.0, 9.80665])
-    assert payload["joints"][0]["voltage_V"] == 4.8
+    assert all(joint["supply_V"] == 4.8 for joint in payload["joints"])
 
 
 def test_torque_budget_takes_a_voltage_per_joint(config: str) -> None:
@@ -225,21 +227,22 @@ def test_a_per_call_scale_overrides_the_config(dast1_dir: Path) -> None:
     )
 
     assert payload["model_scale"] == pytest.approx(0.001)
-    assert payload["reach_m"] == pytest.approx(0.00759)
+    assert payload["reach_m"] == pytest.approx(0.0071388, abs=1e-7)
 
 
 # --------------------------------------------------------------------------- overrides
 
 
 def test_a_link_mass_override_answers_a_what_if_without_touching_the_file(config: str) -> None:
-    """Suppose arm_1 came out at 80 g -- the whole point of the argument overrides."""
+    """Suppose link_2's print (130.7 g estimated) came out at 80 g -- the whole point of
+    the argument overrides. The servos it carries are added on top either way."""
     before = call("torque_budget", config=config, payload_g=[200.0])
-    after = call("torque_budget", config=config, payload_g=[200.0], link_mass_g={"arm_1_link": 80})
+    after = call("torque_budget", config=config, payload_g=[200.0], link_mass_g={"link_2": 80})
     worst = {j["joint"]: j["cases"][-1]["max_torque_Nm"] for j in before["joints"]}
     lighter = {j["joint"]: j["cases"][-1]["max_torque_Nm"] for j in after["joints"]}
 
     assert lighter["joint_2"] < worst["joint_2"]
-    assert after["overrides"] == {"payload_g": [200.0], "link_mass_g": {"arm_1_link": 80.0}}
+    assert after["overrides"] == {"payload_g": [200.0], "link_mass_g": {"link_2": 80.0}}
     assert before["overrides"] == {"payload_g": [200.0]}  # only what was actually overridden
 
 
@@ -252,7 +255,7 @@ def test_every_override_comes_back_in_the_result(config: str) -> None:
         voltage=4.8,
         joint_actuators={"joint_2": "ds3225"},
         mount="ceiling",
-        link_mass_g={"arm_2_link": 60.0},
+        link_mass_g={"link_2": 60.0},
     )
 
     assert payload["overrides"] == {
@@ -260,7 +263,7 @@ def test_every_override_comes_back_in_the_result(config: str) -> None:
         "voltage_V": 4.8,
         "joint_actuators": {"joint_2": "ds3225"},
         "mount": "ceiling",
-        "link_mass_g": {"arm_2_link": 60.0},
+        "link_mass_g": {"link_2": 60.0},
     }
 
 
@@ -289,7 +292,7 @@ def test_write_inertials_writes_macros_and_says_what_it_skipped(tmp_path, config
     assert "mechlint_inertial_base_link" in target.read_text()
     # Not an error, but the reason has to be visible: a link missing from the file
     # silently is a link whose placeholder inertia stays in the robot.
-    assert "wrist_link" in payload["skipped"]
+    assert set(payload["skipped"]) == {"world", "tip", "kinect_rgb_optical_frame"}
     assert payload["include"] == '<xacro:include filename="inertials.xacro"/>'
 
 
@@ -349,8 +352,8 @@ def project_with_its_own_servo(tmp_path, config: str) -> str:
             f'description: "{fixture}", controller: "{fixture}"',
         )
         .replace("materials:", "actuator_db: my_servos.yaml\n\nmaterials:")
-        .replace("actuator: mg996r, drives: joint_1", "actuator: hs645, drives: joint_1")
-        .replace("joint_1: mg996r", "joint_1: hs645")
+        .replace("actuator: ds3240,      drives: joint_1", "actuator: hs645, drives: joint_1")
+        .replace("joint_1: ds3240", "joint_1: hs645")
     )
     return str(project)
 
@@ -414,15 +417,15 @@ def test_a_per_call_actuator_table_beats_the_config(tmp_path, config: str) -> No
 
     assert joints["joint_2"]["actuator_name"] == "Monster"
     assert joints["joint_2"]["cases"][-1]["ok"] is True
-    assert joints["joint_1"]["actuator"] == "mg996r"  # the bundled entries survive
+    assert joints["joint_1"]["actuator"] == "ds3240"  # the bundled entries survive
 
 
 def test_the_payload_can_be_hung_from_a_named_link(config: str) -> None:
     """The core has always taken this; neither door could reach it until now."""
-    payload = call("torque_budget", config=config, payload_g=[200.0], payload_at="wrist_link")
+    payload = call("torque_budget", config=config, payload_g=[200.0], payload_at="link_5")
 
-    assert payload["payload_at"] == "wrist_link"
-    assert payload["overrides"]["payload_at"] == "wrist_link"
+    assert payload["payload_at"] == "link_5"
+    assert payload["overrides"]["payload_at"] == "link_5"
 
 
 def test_a_payload_link_that_does_not_exist_is_a_result_not_a_traceback(config: str) -> None:

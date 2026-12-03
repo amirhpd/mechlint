@@ -20,23 +20,34 @@ def test_the_dast1_example_parses(dast1_config: Path) -> None:
 
     assert cfg.materials.default.material == "pla"
     assert cfg.materials.default.infill == pytest.approx(0.30)
-    assert cfg.materials.links["base_link"].measured_mass_g == pytest.approx(210)
+    # Nothing printed is weighed yet; the Kinect is a bought part with a datasheet mass.
+    assert set(cfg.materials.links) == {"kinect_link"}
+    assert cfg.materials.links["kinect_link"].measured_mass_g == pytest.approx(500)
 
     assert cfg.actuators.voltage == pytest.approx(6.0)
-    assert cfg.actuators.joints["joint_2"] == "mg996r"
-    # An explicit null means "no servo yet": reported, not judged.
-    assert cfg.actuators.joints["joint_6"] is None
-    assert "joint_6" in cfg.actuators.joints
+    assert cfg.actuators.joints["joint_1"] == "ds3240"
+    assert cfg.actuators.joints["joint_6"] == "mg996r"
+    # The long form: joints 2-3 sit on their own 12 V rail.
+    joint_2 = cfg.actuators.drive("joint_2")
+    assert joint_2 is not None
+    assert joint_2.actuator == "ds51150_12v"
+    assert joint_2.voltage == pytest.approx(12.0)
+    # The short form inherits the default rail.
+    joint_4 = cfg.actuators.drive("joint_4")
+    assert joint_4 is not None
+    assert joint_4.voltage == pytest.approx(6.0)
 
     assert cfg.scenario.mount == "table"
     assert cfg.scenario.payload_g == pytest.approx(100)
     assert cfg.scenario.safety_factor == pytest.approx(2.0)
 
-    assert cfg.components["arm_2_link"][0].actuator == "mg996r"
-    assert cfg.components["arm_2_link"][0].drives == "joint_4"
-    gripper = cfg.components["gripper_link"][0]
-    assert gripper.mass_g == pytest.approx(30)
-    assert gripper.at == pytest.approx((0.0, 0.0, 0.05))
+    # link_2 carries two servos: joint_3's on the child side, joint_4's on the parent side.
+    link_2 = cfg.components["link_2"]
+    assert [(c.actuator, c.drives) for c in link_2] == [
+        ("ds51150_12v", "joint_3"),
+        ("mg996r", "joint_4"),
+    ]
+    assert link_2[1].at == pytest.approx((-0.3, 0.0, 0.8))
 
 
 def test_paths_resolve_against_the_config_file(dast1_config: Path) -> None:

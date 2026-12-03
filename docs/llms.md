@@ -55,12 +55,13 @@ model behaviour as much as the code behind it does.
 
 ## The shape of a good answer
 
-> **joint_2 does not hold 100 g.** `torque_budget` puts the worst-case static torque at
-> **1.65 N·m** (`T001`), against **1.079 N·m** of MG996R stall at 6 V — a margin of **0.33×**
-> at the project's safety factor of 2. The datasheet is `low` confidence
-> ([servodatabase.com](https://servodatabase.com/servo/towerpro/mg996r)), and this is gravity
-> alone: nothing accelerating. `list_actuators` with `min_torque_Nm: 3.30` returns nothing, so
-> no servo in the database fixes it — the arm is too long for its class.
+> **An MG996R would not hold joint_2 at 100 g.** With it swapped in for the DS51150 (a what-if:
+> `joint_actuators: {joint_2: mg996r}`, `voltage: {joint_2: 6.0}`), `torque_budget` puts the
+> worst-case static torque at **1.94 N·m** (`T001`), against **1.1 N·m** measured for the MG996R
+> at 6 V — a margin of **0.28×** at the project's safety factor of 2. That figure is `low`
+> confidence ([servodatabase.com](https://servodatabase.com/servo/towerpro/mg996r)), and this is
+> gravity alone: nothing accelerating. `list_actuators` with `min_torque_Nm: 3.89` at 6 V returns
+> nothing, so no 6 V servo in the database fixes it — which is why joint_2 runs on a 12 V rail.
 
 Every number in that paragraph came out of a tool result, each one carries what it is worth, and
 the last sentence answers the question the user was actually asking.
